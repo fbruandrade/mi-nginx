@@ -78,7 +78,12 @@ Mostra o que seria alterado e gera `relatorio.csv`. Nada é commitado.
 | `--active-days N` | Só branches com commit nos últimos N dias (0 = todas) | `0` |
 | `--exclude-branch REGEX` | Ignora branches que casem com a regex | — |
 | `--match REGEX` | Regex do nome da imagem (sem tag) a ser substituída | `(^\|/)nginx(-unprivileged)?$` |
-| `--message` | Mensagem do commit (`{image}` é substituído) | `chore: atualiza imagem nginx para {image}` |
+| `--prod-env REGEX` | Regex complementar ao `tier=production` do GitLab, para nomes tratados como produção | `prod`, `production`, `prd`, `producao` (e variações como `production-x`) |
+| `--stale-days N` | Ignora environment de produção com deploy mais de N dias mais antigo que o mais recente (0 = desliga) | `30` |
+| `--ignore-env REGEX` | Ignora environments por nome | — |
+| `--on-drift skip\|warn` | Master ≠ produção: `skip` não commita na master, `warn` só avisa | `skip` |
+| `--skip-prod-check` | Desliga a validação com produção | desligado |
+| `--message` | Mensagem do commit (`{image}` é substituído) | `fix: atualiza imagem nginx para {image}` |
 | `--report` | Arquivo do relatório | `relatorio.csv` |
 
 Exemplo típico — só branches com atividade nos últimos 90 dias, ignorando `release/*`:
@@ -88,6 +93,26 @@ Exemplo típico — só branches com atividade nos últimos 90 dias, ignorando `
   --new-image registry.local/base/nginx:1.27.3-alpine \
   --active-days 90 --exclude-branch '^release/' --apply
 ```
+
+## Validação contra produção
+
+Antes de commitar na `master`, o script confere se ela é a mesma versão que está em produção, já que o commit dispara a esteira e implantaria tudo que ainda não foi entregue.
+
+1. **Environments de produção:** os que têm `tier = production` no GitLab (definido por `deployment_tier:` no `.gitlab-ci.yml` ou deduzido do nome) **ou** cujo nome case com `--prod-env`.
+2. **Legados:** environment cujo último deploy é mais de `--stale-days` (padrão 30) dias mais antigo que o deploy mais recente entre os de produção é ignorado (referência anterior a uma atualização). O mais recente nunca é ignorado. Também dá para ignorar por nome com `--ignore-env`.
+3. **Ativo-ativo:** todos os environments ativos precisam estar no **mesmo SHA** entre si e igual ao HEAD da `master`.
+4. Qualquer divergência, ou ausência de environment/deploy de produção, gera `PROD-DIVERGENTE` e **nada é commitado na master** do projeto (com `--on-drift warn` só avisa). O detalhe informa quantos commits a master tem a mais e quantos a produção tem fora dela.
+
+O log mostra uma linha por environment avaliado:
+
+```
+PROD-ENV      | env=prod-dc1 tier=production detectado-por=tier | deploy 2026-11-20 10:00 sha=aaaaaaaa ref=master
+PROD-ENV      | env=prod-dc2 tier=production detectado-por=tier | deploy 2026-11-20 10:05 sha=aaaaaaaa ref=master
+PROD-IGNORADO | env=prod-antigo ... | legado: 679 dias mais antigo que o deploy mais recente (--stale-days 30)
+PROD-OK       | master aaaaaaaa == produção em 2 environment(s): prod-dc1, prod-dc2
+```
+
+As demais branches não passam pela validação (o commit delas leva `[skip ci]`). Pré-requisito: o pipeline precisa registrar deploys no GitLab (`environment:` no `.gitlab-ci.yml`). Sem isso o projeto tem a master pulada; use `--skip-prod-check` para ignorar a validação.
 
 ## O que é alterado
 
@@ -113,6 +138,9 @@ FROM nginxinc/nginx-unprivileged:1.25          ->  FROM registry.local/base/ngin
 | `COMMIT` | Commit realizado (detalhe = SHA curto) |
 | `AVISO` | `FROM` com variável, precisa de tratamento manual |
 | `SKIP` | Projeto arquivado ou branch inativa |
+| `PROD-ENV` | Environment de produção avaliado (nome, tier, motivo da detecção, data, SHA) |
+| `PROD-IGNORADO` | Environment descartado (legado, `--ignore-env` ou sem deploy), com o motivo |
+| `PROD-OK` / `PROD-DIVERGENTE` | Resultado final da validação da master contra produção |
 | `ERRO` | Falha de leitura/commit (ex.: HTTP 403 em branch protegida) |
 
 Um erro em um projeto não interrompe o lote.
